@@ -21,7 +21,7 @@ name: "main" | Branch name | 66-hex Commit or Layer id
   +-- 66 hex      -> Commit | Layer                   Kind::Commit/Layer
   +-- Branch name -> head Commit, else base Layer     Kind::Branch
   v
-Snap { kind, label, node, root, tree, serial }  --> every later step reads by root
+Snap { kind, label, node, root, tree, serial }  --> later steps read by root
 ```
 
 The resolve reads the node's Commit or Layer row once: the ownership check
@@ -136,13 +136,13 @@ eviction changes only how far a page walks, never what it answers.
 ## Blame and attribution
 
 ```text
-fs.blame(path, fromLine, lineCount <= 2000)
+file.blame(path, fromLine, lineCount <= 2000)
   tip = regular file at snapshot (else NotFile)
   loop over persisted first parents, while lines lack an owner:
     versions budget (10,000) or bytes budget (64 MiB) spent -> stop, limited
     older file absent / not regular -> remaining lines owned here
     same content root               -> step back
-    both texts complete             -> line mapping and exactness from one bounded diff
+    both texts complete             -> one diff gives matches and exactness
     else                            -> equal byte prefix/suffix only (coarse)
   answer: lines[{n, text, commit, message}], versions, comparisonCoarse,
           nextLine   (within 48 KiB)

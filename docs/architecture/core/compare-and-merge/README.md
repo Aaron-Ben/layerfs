@@ -18,7 +18,7 @@ tree with decided conflicts.
 
 ```text
         engine: Store calls                   engine: Commit
-   fs.diff_files, fs.blame,             merge-on-commit (Workspace
+   fs.diff_files, file.blame,           merge-on-commit (Workspace
    branch.diff_*, branch.merge          Commit onto a moved head)
           |               |                        |
           v               v                        v
@@ -49,7 +49,7 @@ Both modules work on checked immutable roots and open no database
 | --- | --- | --- | --- |
 | `branch.diff_commits`, `branch.diff_branches` | `Plan::make`, `ChangeWalk`, `Memo`, `same_file_bytes` | one page of path pairs, resumable by cursor | [`compare/diff.rs`](../../../../engine/crates/layerfs-store-service/src/filesystem/compare/diff.rs) |
 | `fs.diff_files` | `line_diff`, `same_file_bytes` | `Equal`, `Text` lines or a binary verdict | same |
-| `fs.blame` | `match_lines_with_exactness` | line origins and comparison coverage | [`text/blame.rs`](../../../../engine/crates/layerfs-store-service/src/filesystem/text/blame.rs) |
+| `file.blame` | `match_lines_with_exactness` | line origins and comparison coverage | [`text/blame.rs`](../../../../engine/crates/layerfs-store-service/src/filesystem/text/blame.rs) |
 | `branch.merge` | `unit_changes`, `decide_units`, `revert_units`, `merge_roots`, `stamp_branch_merge` | merged root with destination-relative file and folder times, or `Conflict` and nothing created | [`history/branch.rs`](../../../../engine/crates/layerfs-store-service/src/history/branch.rs), [`history/merge_units.rs`](../../../../engine/crates/layerfs-store-service/src/history/merge_units.rs) |
 
 The same timestamp pass prepares Layer publication roots. Full Store verification
@@ -207,8 +207,9 @@ A diff whose `(m + 1)(n + 1)` table exceeds 2^20 cells keeps the common
 prefix and suffix. If the trimmed middle still exceeds the budget, the diff
 builds ordered unique-line anchors once and compares the gaps between them.
 A two-sided gap that exceeds the remaining budget becomes a removed block
-followed by an added block. Merge treats overlapping edits there as a conflict.
-Blame assigns the added lines to the newer version.
+followed by an added block. Blame assigns the added lines to the newer
+version. Merge reports a conflict when both sides change the same chunk
+differently. Identical edits merge cleanly.
 The mapping still includes matches in later gaps. A pure insertion or
 deletion spends no table cells and remains exact.
 
