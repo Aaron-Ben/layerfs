@@ -199,14 +199,18 @@ inode facts.
 | `same_file_bytes` | equal bytes whatever the roots: shared extents are skipped, unshared bytes compared in 256 KiB windows up to the first difference; a file edited away and back has its old bytes under another root | [`bytes.rs`](../../../../core/crates/layerfs-content/src/compare/bytes.rs) |
 | `same_file_bytes_within`, `same_content` | the same within `limit` bytes; larger files with different roots answer `false` | same |
 | `as_text`, `lines` | UTF-8 with no NUL, else binary; split on every `\n` | [`text.rs`](../../../../core/crates/layerfs-content/src/compare/text.rs) |
-| `line_diff`, `match_lines` | longest common subsequence, removals before additions on ties; `match_lines` serves merge and blame | same |
+| `line_diff`, `match_lines` | longest common subsequence with removals before additions on ties | same |
+| `match_lines_with_exactness` | the same line mapping with a flag indicating whether all two-sided gaps fit the shared table budget | same |
 | `Memo` | wraps a reader for one comparison; an `ObjectLru` of 256 objects, so the least recently used go first and never one the current demand uses; upper pages stay because every lookup uses them | [`memo.rs`](../../../../core/crates/layerfs-content/src/compare/memo.rs) |
 
 A diff whose `(m + 1)(n + 1)` table exceeds 2^20 cells keeps the common
-prefix and suffix, matches the middle's lines that occur once on each side,
-and diffs each gap alone within the same budget. A gap past it is one removed
-block then one added block: a merge conflicts there, and blame gives those
-lines to the newer version.
+prefix and suffix. If the trimmed middle still exceeds the budget, the diff
+builds ordered unique-line anchors once and compares the gaps between them.
+A two-sided gap that exceeds the remaining budget becomes a removed block
+followed by an added block. Merge treats overlapping edits there as a conflict.
+Blame assigns the added lines to the newer version.
+The mapping still includes matches in later gaps. A pure insertion or
+deletion spends no table cells and remains exact.
 
 ## Invariants
 

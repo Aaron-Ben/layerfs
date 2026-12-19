@@ -229,3 +229,18 @@ fn lines_between_distant_edits_keep_their_origin() {
         .collect();
     check("distant-edits", &before, &[(&after, &[200, 1300])], false);
 }
+
+#[test]
+fn a_coarse_middle_stays_disclosed_across_an_older_exact_edit() {
+    let base = format!("{}anchor\noriginal\n", "old\n".repeat(1024));
+    let first = base.replace("original", "first");
+    let last = format!("{}anchor\nfirst\nadded\n", "new\n".repeat(1024));
+    let mut changed: Vec<_> = (1..=1024).collect();
+    changed.push(1027);
+    check(
+        "coarse-then-exact",
+        &base,
+        &[(&first, &[1026]), (&last, &changed)],
+        true,
+    );
+}
