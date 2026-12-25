@@ -24,6 +24,11 @@ export function size(value: number) {
 }
 
 const source = (n: number) => `export const config = { readAhead: ${size(n)} };\n`;
+const taskMessage = (task: number, tool: string) => `Pi task ${task} · ${tool} config.ts`;
+
+export function samePosition(a: Position, b: Position) {
+  return a.branch === b.branch && a.id === b.id && a.commit === b.commit && a.root === b.root && a.value === b.value;
+}
 
 function field(row: Result, key: string) {
   const value = row[key];
@@ -75,6 +80,23 @@ export class Project {
     check((await this.read(pos)) === source(pos.value), "文件内容与检查点不一致。");
   }
 
+  // Detect extra or unrelated writes. A match is not proof that an unacknowledged call succeeded.
+  async checkObservedWrite(before: Position, observed: Position, action: Action, task: number) {
+    check(action.tool !== "read" && observed.value === action.value && observed.value !== before.value &&
+      observed.id === before.id && observed.branch === before.branch, "实际文件与中断的写入不符。");
+    const row = await this.fs.commit.get(project, observed.commit, { ...opts, branch: observed.branch });
+    check(row.commit === observed.commit && row.root === observed.root && row.branch === observed.branch &&
+      (row.parent ?? row.base) === before.commit && row.second_parent === null && row.via === "file" &&
+      row.caller === opts.caller && row.message === taskMessage(task, action.tool), "文件版本链与中断的操作不符。");
+  }
+
+  async checkUnused(name: string) {
+    const page = await this.fs.branch.list(project, { ...opts, prefix: name, limit: 1 });
+    check(Array.isArray(page.items) && page.items.every(row =>
+      row && typeof row === "object" && "branch" in row && typeof row.branch === "string" && row.branch !== name
+    ), "无法确认新名称可用，请检查 LayerFS 分支。");
+  }
+
   async fork(at: Position, name: string) {
     const receipt = await this.fs.branch.fork(project, name, at.branch, { ...opts, at: at.commit });
     const child = await this.inspect(name);
@@ -89,7 +111,7 @@ export class Project {
     if (action.tool === "read" || action.value === at.value) return at;
     const options = {
       ...opts, expected: at.commit, unchanged_since: at.commit,
-      message: `Pi task ${task} · ${action.tool} config.ts`,
+      message: taskMessage(task, action.tool),
     };
     const result = action.tool === "write"
       ? await this.fs.file.write(project, at.branch, path, source(action.value), options)

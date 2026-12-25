@@ -144,3 +144,137 @@ for (const stage of ["applied", "recorded", "forked"]) {
     });
   });
 }
+
+for (const stage of ["applied", "recorded", "forked"]) {
+  test(`interactive recovery after ${stage} preserves evidence and starts from a verified prefix`, async () => {
+    const output = child("../src/index.ts", ["crash-demo", stage], 0, "status\nexit\n");
+    const home = /独立实验目录 (.+)/.exec(output)?.[1];
+    assert.ok(home);
+    assert.match(output, /子进程已退出（71）/);
+    assert.match(output, /可恢复起点 #\d+ @\d+ · 4 MiB/);
+    assert.match(output, stage === "forked" ? /尚未绑定，不接管/ : /- export .*readAhead: 4.*\n\+ export .*readAhead: 9/);
+    assert.match(output, stage === "applied" ? /Pi 已记录 4 MiB[\s\S]+缺少文件回执/ :
+      stage === "recorded" ? /Pi 已记录 9 MiB[\s\S]+已有文件回执/ : /无回执/);
+    const oldValue = stage === "forked" ? 4 : 9;
+    const before = await withMachine({ home }, async m => {
+      const original = await m.project.inspect("original");
+      const reserved = stage === "forked" ? await m.project.inspect("reserved") : undefined;
+      const points = await m.points();
+      assert.equal(original.value, oldValue);
+      assert.ok(points.every(p => !p.canFork));
+      await assert.rejects(m.switchTo("original"), /待核对/);
+      await assert.rejects(m.recover("original"), /已使用/);
+      if (reserved) await assert.rejects(m.recover("reserved"), /未完成的分叉/);
+      assert.equal((await m.branches()).length, 1);
+      return { original, reserved, start: points[stage === "forked" ? 2 : 3].at };
+    });
+    const cli = (input: string) => child("../src/index.ts", ["--home", home, "shell"], 0, input);
+    const fork = cli("recover rescued\nhistory\nexit\n");
+    assert.match(fork, /当前分支 rescued · 4 MiB/);
+    const history = fork.slice(fork.indexOf("用户  优化预读窗口"));
+    assert.match(history, /返回  config.ts readAhead = 4 MiB/);
+    assert.doesNotMatch(history, /改成 9|调用  write|缺失|错误/);
+    assert.equal(history.includes("回答  已完成"), stage !== "forked");
+
+    await withMachine({ home }, async m => {
+      const { at, book } = await m.current();
+      assert.equal(book.pending, undefined);
+      assert.equal(at.commit, before.start.commit);
+      assert.equal(at.root, before.start.root);
+      assert.notEqual(at.id, before.original.id);
+      assert.equal(book.lines[0].frozen?.observed.commit, before.original.commit);
+      assert.equal(book.lines[0].frozen?.interrupted.kind, before.reserved ? "fork" : "run");
+      assert.deepEqual(await m.project.inspect("original"), before.original);
+      if (before.reserved) {
+        assert.notEqual(at.id, before.reserved.id);
+        assert.deepEqual(await m.project.inspect("reserved"), before.reserved);
+        await assert.rejects(m.fork(0, "reserved"), /未完成的分叉/);
+      }
+      await assert.rejects(m.recover("duplicate"), /没有待核对/);
+      assert.equal((await m.switchTo("original")).value, oldValue);
+      assert.match(await m.status(), /中断现场只读/);
+      if (!before.reserved) assert.match(await command(m, "history", []), /Tool write was aborted/);
+      await assert.rejects(m.chat("写 8", [[{ tool: "write", value: 8 }]]), /只读/);
+      await assert.rejects(m.fork(0, "unsafe"), /只读/);
+      assert.ok((await m.points()).every(p => !p.canFork));
+      assert.equal((await m.switchTo("rescued")).value, 4);
+    });
+    assert.match(cli("chat 6\nbranches\nexit\n"), /\* rescued  6 MiB/);
+    await withMachine({ home }, async m => {
+      assert.deepEqual(await m.project.inspect("original"), before.original);
+      assert.deepEqual((await m.branches()).map(b => [b.name, b.value, b.drift]), [
+        ["original", oldValue, false], ["rescued", 6, false],
+      ]);
+      assert.doesNotMatch(await command(m, "history", []), /改成 9|调用  write|缺失|错误/);
+      assert.equal((await m.current()).at.value, 6);
+    });
+  });
+}
+
+test("an externally advanced branch cannot be mistaken for the interrupted write", async () => {
+  const home = fresh();
+  child("./crash.ts", [home, "applied"], 71);
+  await withMachine({ home }, async m => {
+    const pending = (await m.current()).book.pending;
+    assert.ok(pending?.kind === "run" && pending.intent);
+    const old = await m.project.inspect("original");
+    const changed = await m.project.apply(old, { tool: "write", value: 8 }, 500);
+    const returned = await m.project.apply(changed, { tool: "write", value: 9 }, pending.intent.task);
+    assert.match(await m.status(), /暂不能恢复/);
+    await assert.rejects(m.recover("unsafe"), /版本链/);
+    assert.deepEqual((await m.current()).book.pending, pending);
+    assert.deepEqual(await m.project.inspect("original"), returned);
+    assert.equal((await m.branches()).length, 1);
+  });
+});
+
+test("a second interruption during recovery retains both operations and cannot repeat the fork", async () => {
+  const home = fresh();
+  child("./crash.ts", [home, "recorded"], 71);
+  await withMachine({ home, fault: stage => {
+    if (stage === "forked") throw new Error("interrupted again");
+  } }, async m => {
+    await assert.rejects(m.recover("rescue"), /interrupted again/);
+  });
+  await withMachine({ home }, async m => {
+    const { book, frozen } = await m.current();
+    assert.equal(frozen?.interrupted.kind, "run");
+    assert.equal(book.pending?.kind, "fork");
+    assert.match(await m.status(), /再次中断/);
+    const orphan = await m.project.inspect("rescue");
+    await assert.rejects(m.recover("again"), /再次中断|又发生了中断/);
+    await assert.rejects(m.chat("写 2", [[{ tool: "write", value: 2 }]]), /待核对/);
+    assert.deepEqual(await m.project.inspect("rescue"), orphan);
+    assert.equal((await m.project.inspect("original")).value, 9);
+    assert.equal((await m.branches()).length, 1);
+  });
+});
+
+test("a crashed tool group stays paused, including its not-yet-started second tool", async () => {
+  const home = fresh();
+  child("./crash.ts", [home, "applied", "batch"], 71);
+  await withMachine({ home }, async m => {
+    const saved = await m.project.inspect("original");
+    assert.equal(saved.value, 9);
+    assert.match(await m.status(), /暂不能恢复/);
+    await assert.rejects(m.recover("unsafe"), /独立写入/);
+    await assert.rejects(m.chat("读", [[{ tool: "read" }]]), /待核对/);
+    assert.deepEqual(await m.project.inspect("original"), saved);
+    assert.equal((await m.branches()).length, 1);
+  });
+});
+
+test("an occupied recovery name is rejected before stopping or reserving any work", async () => {
+  const home = fresh();
+  child("./crash.ts", [home, "applied"], 71);
+  await withMachine({ home }, async m => {
+    const original = await m.project.inspect("original");
+    const other = await m.project.fork(original, "taken");
+    const { book } = await m.current();
+    await assert.rejects(m.recover("taken"), /名称可用/);
+    assert.deepEqual((await m.current()).book, book);
+    assert.deepEqual(await m.project.inspect("taken"), other);
+    assert.equal((await m.recover("available")).value, 1);
+    assert.deepEqual(await m.project.inspect("original"), original);
+  });
+});

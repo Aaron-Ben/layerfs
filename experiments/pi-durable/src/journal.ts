@@ -7,12 +7,15 @@ import {
 } from "@earendil-works/pi-durable";
 import { check, size, type Action, type Position, type Project } from "./project.ts";
 
-export type Line = { name: string; conversation: ConversationId; from: string };
+export type Line = {
+  name: string; conversation: ConversationId; from: string;
+  frozen?: { interrupted: Run | Fork; observed: Position; destination: string; entry: EntryId; time: number };
+};
 type Intent = { task: TaskId; call: string; action: Action; last: boolean; before: Position };
 type Receipt = Intent & { after: Position };
 type Run = { kind: "run"; submission: SubmissionId; intent?: Intent; receipt?: EntryId };
 type Fork = { kind: "fork"; name: string; source: Position; entry: EntryId; created?: Position };
-type Catalog = { current: string; lines: Line[]; model: string; pending?: Run | Fork };
+export type Catalog = { current: string; lines: Line[]; model: string; pending?: Run | Fork };
 
 export const Book = defineDoc<Catalog>({
   kind: "window.catalog", scope: "session", version: 1,
@@ -24,7 +27,7 @@ export const Version = defineDoc<{ at?: Position }>({
   kind: "window.version", scope: "conversation", version: 1,
   history: "rewindable", fork: "asOf", initial: () => ({}), checkpointWhen: () => false,
 });
-const Saved = defineEntry<Receipt>("window.receipt");
+export const Saved = defineEntry<Receipt>("window.receipt");
 const Boundary = defineEntry<{ label: string; at: Position }>("window.boundary");
 
 export async function boundary(tx: Tx, id: ConversationId, at: Position, label: string) {
@@ -73,7 +76,7 @@ export function tools(project: Project, fault?: FaultHook) {
       const run = book.pending;
       const before = (await tx.doc(Version, id)).at;
       check(run?.kind === "run" && before && before.branch === book.current &&
-        book.lines.some(line => line.name === book.current && line.conversation === id), "工具没有活动分支。");
+        book.lines.some(line => line.name === book.current && line.conversation === id && !line.frozen), "工具没有活动分支。");
       await checkLast(tx, id, run);
       const slots = (await tx.doc(LiveDoc, id)).tools;
       check(slots && new Set(slots.map(s => s.callId)).size === slots.length, "同一批调用编号重复。");
@@ -120,14 +123,14 @@ export type Point = {
 };
 
 // Read only the selected conversation's visible prefix, even across nested forks.
-export async function timeline(conv: Conversation, minEntryId?: EntryId) {
+export async function timeline(conv: Conversation, minEntryId?: EntryId, maxEntryId?: EntryId) {
   const points: Point[] = [];
   let cursor: Cursor | undefined;
   let receipt: Receipt | undefined;
   let calls: string[] = [];
   let valid = true;
   do {
-    const page = await conv.entries({ order: "ascending", minEntryId }, 100, cursor, ctx);
+    const page = await conv.entries({ order: "ascending", minEntryId, maxEntryId }, 100, cursor, ctx);
     for (const entry of page.items) {
       const msg = entry.model?.[0];
       if (Boundary.is(entry)) {

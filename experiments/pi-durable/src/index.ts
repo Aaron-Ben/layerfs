@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { command, demo, help } from "./commands.ts";
 import { withMachine, type Machine } from "./machine.ts";
 import { check } from "./project.ts";
+import { crashDemo } from "./crash-demo.ts";
 
 const message = (e: unknown) => e instanceof Error ? e.message : String(e);
 
@@ -31,6 +32,10 @@ async function shell(machine: Machine) {
 
 async function main(argv: string[]) {
   let home = fileURLToPath(new URL("../.state", import.meta.url));
+  if (argv[0] === "crash-demo") {
+    const demoHome = crashDemo(argv.slice(1));
+    return withMachine({ home: demoHome }, shell);
+  }
   if (argv[0] === "--home") {
     check(argv[1]?.trim(), "--home 需要目录。");
     home = resolve(argv[1]);

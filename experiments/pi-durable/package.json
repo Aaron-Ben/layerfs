@@ -11,6 +11,7 @@
     "check": "tsc --noEmit",
     "start": "node src/index.ts",
     "demo": "node src/index.ts demo",
+    "crash-demo": "node src/index.ts crash-demo",
     "pretest": "npm run check",
     "test": "node --test --test-timeout=75000 test/*.test.ts"
   },

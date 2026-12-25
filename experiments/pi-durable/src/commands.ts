@@ -3,6 +3,7 @@ import type { Machine } from "./machine.ts";
 
 export const help = `Pi Durable × LayerFS · config.ts 预读窗口实验
   npm run demo                    初始化并演示一次请求内的双分叉
+  npm run crash-demo              在临时目录中断子进程并重开，可选 -- recorded 或 -- forked
   npm start -- init               新建空白实验，初始值为 1 MiB
   npm start -- shell              进入逐行命令模式，exit 退出
   npm start -- <命令>             单独执行下列命令
@@ -16,6 +17,7 @@ export const help = `Pi Durable × LayerFS · config.ts 预读窗口实验
   fork 2 trial                    从位置 #2 创建并切换到 trial
   branches | switch original      查看路线或切回原路线
   history | status                模型上下文，或中断与版本状态
+  recover rescued                 停止中断的任务并封存原分支，从 status 的起点另开
 
   --home <新目录>                 指定独立实验目录，放在命令之前
   init --model <OpenAI 模型 ID>   显式启用真实模型，此后 chat 会发送对话和工具内容`;
@@ -50,7 +52,12 @@ function history(messages: Awaited<ReturnType<Machine["history"]>>) {
         if (b.type === "text") lines.push("回答  " + b.text);
       }
     }
-    if (msg.role === "toolResult") lines.push((msg.isError ? "缺失  " : "返回  ") + text(msg.content));
+    if (msg.role === "toolResult") {
+      const missing = msg.details && typeof msg.details === "object" &&
+        "reason" in msg.details && msg.details.reason === "missing_result";
+      const label = missing ? "缺失" : msg.isError ? "错误" : "返回";
+      lines.push(`${label}  ${text(msg.content)}`);
+    }
   }
   return lines.join("\n") || "尚无消息";
 }
@@ -60,7 +67,7 @@ const short = (hash: string) => hash.slice(0, 12);
 export async function command(m: Machine, verb: string, args: string[]) {
   const [first, second] = args;
   if (verb !== "chat") {
-    const arity = verb === "fork" ? 2 : ["switch", "preview", "diff", "trace"].includes(verb) ? 1 : 0;
+    const arity = verb === "fork" ? 2 : ["switch", "preview", "diff", "trace", "recover"].includes(verb) ? 1 : 0;
     check(args.length === arity, "参数数量不对，请查看 help。");
   }
   switch (verb) {
@@ -69,7 +76,8 @@ export async function command(m: Machine, verb: string, args: string[]) {
     case "history": return history(await m.history());
     case "branches": {
       const lines = await m.branches();
-      return lines.map(b => `${b.current ? "*" : " "} ${b.name}  ${b.value} MiB  ${short(b.commit)}  ← ${b.from}${b.drift ? " · 文件已偏离" : ""}`).join("\n");
+      return lines.map(b => `${b.current ? "*" : " "} ${b.name}  ${b.value} MiB  ${short(b.commit)}  ← ${b.from}` +
+        (b.frozen ? " · 中断现场只读" : "") + (b.drift ? " · 文件已偏离" : "")).join("\n");
     }
     case "timeline": {
       const { book } = await m.current();
@@ -105,7 +113,11 @@ export async function command(m: Machine, verb: string, args: string[]) {
     }
     case "switch": {
       const p = await m.switchTo(first);
-      return `当前分支 ${p.branch} · ${p.value} MiB`;
+      return `当前分支 ${p.branch} · ${p.value} MiB${(await m.current()).frozen ? " · 中断现场只读" : ""}`;
+    }
+    case "recover": {
+      const p = await m.recover(first);
+      return `已保留中断现场，未重发原操作。当前分支 ${p.branch} · ${p.value} MiB\n输入 history 核对对话，再试 chat 6 和 branches。`;
     }
     case "chat": {
       check(args.length, "请输入请求，例如 chat 6。");
