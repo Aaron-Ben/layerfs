@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT as ctx, withAbortSignal } from "@earendil-works/chord/context";
-import { InboxDoc, LiveDoc, type Conversation, type Harness, type SubmissionId, type TaskId } from "@earendil-works/pi-durable";
-import { Saved, Version, timeline, type Catalog, type Point } from "./journal.ts";
+import { InboxDoc, LiveDoc, type Conversation, type EntryId, type Harness, type SubmissionId, type TaskId } from "@earendil-works/pi-durable";
+import { Saved, Version, cancelledWrite, timeline, type Catalog, type Point } from "./journal.ts";
 import { check, samePosition, type Position, type Project } from "./project.ts";
 
 type Stop = { submission: SubmissionId; tool: TaskId; generation: TaskId };
@@ -26,7 +26,8 @@ export async function review(
     const { points, valid } = await timeline(conv);
     const step = points.findIndex(p => p.entry === pending.entry);
     const point = points[step];
-    check(valid && point?.complete && samePosition(point.at, pending.source), "分叉来源与对话记录不符。");
+    check(valid && point?.complete && point.handoff !== "start" && samePosition(point.at, pending.source),
+      "分叉来源与对话记录不符。");
     // Never adopt the target by name or repeat the operation, even when its files match.
     plan = { point, step, observed };
   } else {
@@ -69,6 +70,19 @@ export async function review(
   check(saved && samePosition(plan.point.at, saved), "Pi 历史版本与恢复起点不一致。");
   await project.verify(plan.point.at, false);
   return plan;
+}
+
+// Only after stopInterrupted. An actual Pi Durable cancellation must be
+// the final entry immediately after the reviewed receipt on this conversation.
+export async function cancelledCut(h: Harness, conv: Conversation, receipt: EntryId, observed: Position) {
+  const page = await conv.entries({ minEntryId: receipt, order: "ascending" }, 3, undefined, ctx);
+  const [ack, result] = page.items;
+  check(page.items.length === 2 && !page.next && Saved.is(ack) && ack.id === receipt &&
+    ack.conversationId === conv.id && samePosition(ack.data.after, observed) && cancelledWrite(ack, result),
+    "没有匹配的工具取消记录。");
+  const saved = (await h.snapshotAsOf(Version, conv.id, result.id, ctx))?.at;
+  check(saved && samePosition(saved, observed), "取消记录与文件版本不一致。");
+  return result.id;
 }
 
 // abort() on a conversation enables scheduling before cancellation. Instead mark

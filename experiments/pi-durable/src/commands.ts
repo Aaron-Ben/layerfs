@@ -18,6 +18,7 @@ export const help = `Pi Durable × LayerFS · config.ts 预读窗口实验
   branches | switch original      查看路线或切回原路线
   history | status                模型上下文，或中断与版本状态
   recover rescued                 停止中断的任务并封存原分支，从 status 的起点另开
+  handoff continued               从已核实的中断文件另开，保留取消记录，先用 chat read
 
   --home <新目录>                 指定独立实验目录，放在命令之前
   init --model <OpenAI 模型 ID>   显式启用真实模型，此后 chat 会发送对话和工具内容`;
@@ -45,6 +46,9 @@ function text(content: string | readonly { type: string; text?: string }[]) {
 function history(messages: Awaited<ReturnType<Machine["history"]>>) {
   const lines: string[] = [];
   for (const msg of messages) {
+    if (msg.role === "system" && text(msg.content).startsWith("上次任务中断")) {
+      lines.push("交接  " + text(msg.content));
+    }
     if (msg.role === "user") lines.push("用户  " + text(msg.content));
     if (msg.role === "assistant") {
       for (const b of msg.content) {
@@ -67,7 +71,7 @@ const short = (hash: string) => hash.slice(0, 12);
 export async function command(m: Machine, verb: string, args: string[]) {
   const [first, second] = args;
   if (verb !== "chat") {
-    const arity = verb === "fork" ? 2 : ["switch", "preview", "diff", "trace", "recover"].includes(verb) ? 1 : 0;
+    const arity = verb === "fork" ? 2 : ["switch", "preview", "diff", "trace", "recover", "handoff"].includes(verb) ? 1 : 0;
     check(args.length === arity, "参数数量不对，请查看 help。");
   }
   switch (verb) {
@@ -118,6 +122,10 @@ export async function command(m: Machine, verb: string, args: string[]) {
     case "recover": {
       const p = await m.recover(first);
       return `已保留中断现场，未重发原操作。当前分支 ${p.branch} · ${p.value} MiB\n输入 history 核对对话，再试 chat 6 和 branches。`;
+    }
+    case "handoff": {
+      const p = await m.recover(first, "handoff");
+      return `已保留中断对话和取消记录。当前分支 ${p.branch} · ${p.value} MiB\n先用 chat read 核实文件，再用 timeline 查看可分叉的位置。`;
     }
     case "chat": {
       check(args.length, "请输入请求，例如 chat 6。");

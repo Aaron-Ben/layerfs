@@ -12,6 +12,7 @@
     "start": "node src/index.ts",
     "demo": "node src/index.ts demo",
     "crash-demo": "node src/index.ts crash-demo",
+    "handoff-demo": "node --test --test-reporter=spec --test-timeout=30000 test/research/handoff.test.ts",
     "pretest": "npm run check",
     "test": "node --test --test-timeout=75000 test/*.test.ts"
   },
